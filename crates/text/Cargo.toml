@@ -1,0 +1,15 @@
+[package]
+name = "souther-text"
+version = "0.1.0"
+description = "What the Souther language says text means: admission, order, length, and the String module's operations"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# What Unicode says of text is notation-199x's, which every Souther and Raoh runtime reads.
+[dependencies]
+notation199x.workspace = true
+
+[lints]
+workspace = true

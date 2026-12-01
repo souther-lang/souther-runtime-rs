@@ -1,0 +1,13 @@
+[package]
+name = "souther-json-syntax"
+version = "0.1.0"
+description = "JSON as a run of bytes: which bytes make one document, and the events it is written as"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
