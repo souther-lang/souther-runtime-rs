@@ -120,6 +120,15 @@ impl<'a> Text<'a> {
         said.next().is_none()
     }
 
+    /// Whether two texts say the same, escapes read.
+    fn says_what(&self, other: &Text) -> bool {
+        if self.escaped || other.escaped {
+            self.bytes().eq(other.bytes())
+        } else {
+            self.written == other.written
+        }
+    }
+
     /// The order of what two texts say, escapes read. Where neither wrote an escape, what each says
     /// is what it wrote.
     fn said_order(&self, other: &Text) -> Ordering {
@@ -200,6 +209,32 @@ fn hex4(bytes: &[u8]) -> Option<u32> {
         value = (value << 4) | u32::from(nibble);
     }
     Some(value)
+}
+
+/// Where the first name that says what a name before it said was written, among an object's names
+/// in the order they were written; nothing where each says something of its own.
+///
+/// A few names are compared each with those before it, which is fewer steps than putting them in
+/// order and takes no room. More are sorted, so that two names that are one stand next to each
+/// other: an object is as long as whoever wrote it wanted, and comparing each name with every other
+/// costs the square of that. The sort is stable, so where two are one the later stands second.
+fn named_again(names: &mut [Held]) -> Option<usize> {
+    const FEW: usize = 16;
+    if names.len() <= FEW {
+        return (1..names.len()).find_map(|later| {
+            let (name, at) = names[later].name();
+            names[..later]
+                .iter()
+                .any(|earlier| earlier.name().0.says_what(name))
+                .then_some(at)
+        });
+    }
+    sort_names(names);
+    names
+        .windows(2)
+        .filter(|pair| pair[0].name().0.says_what(pair[1].name().0))
+        .map(|pair| pair[1].name().1)
+        .min()
 }
 
 /// Names in the order of what they say, those that say the same in the order they were written.
@@ -316,7 +351,7 @@ struct Parser<'a> {
     /// The open containers, and the names each open object has written so far after it: an
     /// object's names stand between it and the next container opened inside it, which is closed,
     /// and what was held above it given back, before the object writes another.
-    held: Vec<Held<'a>>,
+    held: Stack<'a>,
     /// Where in `held` the innermost open container is, or nothing at the top.
     innermost: Option<usize>,
     /// How many containers are open.
@@ -344,6 +379,74 @@ impl<'a> Held<'a> {
     }
 }
 
+/// What a reading holds, kept beside the reading itself while it is little, as a document's is
+/// while it is shallow and its objects are small: taking room for it from the allocator cost a
+/// short document as long again as reading it.
+#[derive(Debug, Clone)]
+struct Stack<'a> {
+    near: [Held<'a>; NEAR],
+    /// How many of `near` are held, where nothing has gone to `far`.
+    length: usize,
+    /// Everything held, once there was more than `near` holds.
+    far: Vec<Held<'a>>,
+}
+
+const NEAR: usize = 32;
+
+impl<'a> Stack<'a> {
+    fn new() -> Self {
+        Stack {
+            near: [Held::Name(NO_NAME, 0); NEAR],
+            length: 0,
+            far: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, held: Held<'a>) {
+        if !self.far.is_empty() {
+            self.far.push(held);
+        } else if self.length < NEAR {
+            self.near[self.length] = held;
+            self.length += 1;
+        } else {
+            self.far.extend_from_slice(&self.near);
+            self.far.push(held);
+        }
+    }
+
+    fn len(&self) -> usize {
+        if self.far.is_empty() {
+            self.length
+        } else {
+            self.far.len()
+        }
+    }
+
+    fn truncate(&mut self, length: usize) {
+        if self.far.is_empty() {
+            self.length = self.length.min(length);
+        } else {
+            self.far.truncate(length);
+        }
+    }
+
+    fn as_slice(&self) -> &[Held<'a>] {
+        if self.far.is_empty() {
+            &self.near[..self.length]
+        } else {
+            &self.far
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Held<'a>] {
+        if self.far.is_empty() {
+            &mut self.near[..self.length]
+        } else {
+            &mut self.far
+        }
+    }
+}
+
 const NO_NAME: Text<'static> = Text {
     written: &[],
     escaped: false,
@@ -355,7 +458,7 @@ impl<'a> Parser<'a> {
             bytes,
             at: 0,
             next: Next::Value { closes: false },
-            held: Vec::new(),
+            held: Stack::new(),
             innermost: None,
             depth: 0,
             deepest,
@@ -407,24 +510,12 @@ impl<'a> Parser<'a> {
         let Some(container) = self.innermost else {
             return Err(Malformed { at: self.at });
         };
-        if let Held::Open { outer, .. } = self.held[container] {
+        if let Held::Open { outer, .. } = self.held.as_slice()[container] {
             self.innermost = outer;
         }
         self.depth -= 1;
-        if object {
-            let written = &mut self.held[container + 1..];
-            // Sorted, so that two names that are one stand next to each other: an object is as long
-            // as whoever wrote it wanted, and comparing each name with every other costs the square
-            // of that. Where two are one, the later stands second.
-            sort_names(written);
-            let again = written
-                .windows(2)
-                .filter(|pair| pair[0].name().0.said_order(pair[1].name().0) == Ordering::Equal)
-                .map(|pair| pair[1].name().1)
-                .min();
-            if let Some(at) = again {
-                return Err(Malformed { at });
-            }
+        if object && let Some(at) = named_again(&mut self.held.as_mut_slice()[container + 1..]) {
+            return Err(Malformed { at });
         }
         self.held.truncate(container);
         self.at += 1;
@@ -612,7 +703,10 @@ impl<'a> Parser<'a> {
                         Some(Err(self.malformed(self.at)))
                     };
                 };
-                let object = matches!(self.held[innermost], Held::Open { object: true, .. });
+                let object = matches!(
+                    self.held.as_slice()[innermost],
+                    Held::Open { object: true, .. }
+                );
                 match (self.peek(), object) {
                     (Some(b','), _) => {
                         self.at += 1;

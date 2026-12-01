@@ -59,8 +59,9 @@ pub(crate) struct Joined {
 }
 
 impl Joined {
-    /// Text to be joined of runs that are `fitting` bytes long together where that is said, which
-    /// is where they fit in `capacity` ([`Joined::fitting`]).
+    /// Text to be joined of runs whose bytes fit in `capacity` together where `fitting` says how
+    /// much room to take for them to start with ([`Joined::fitting`]), and of runs that may not
+    /// where it says nothing.
     pub(crate) fn new(capacity: Capacity, fitting: Option<usize>) -> Joined {
         Joined {
             text: fitting.map_or_else(String::new, String::with_capacity),

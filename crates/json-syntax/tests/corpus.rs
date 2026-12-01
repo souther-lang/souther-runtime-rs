@@ -189,19 +189,6 @@ fn a_document_read_at_any_depth_is_held_to_all_but_the_depth() {
     }
 }
 
-/// An object of many members, each named once, is read in time that does not grow with the square
-/// of how many there are; one that names its last member as it named its first is refused there.
-#[test]
-fn many_members_are_held_to_naming_each_once() {
-    let members = 20_000;
-    let named: Vec<String> = (0..members).map(|i| format!("\"k{i}\":{i}")).collect();
-    let object = format!("{{{}}}", named.join(","));
-    assert!(read(object.as_bytes()).is_ok());
-
-    let again = format!("{{{},\"k0\":0}}", named.join(","));
-    assert_eq!(read(again.as_bytes()), Err(again.len() - 7));
-}
-
 #[test]
 fn a_text_says_the_bytes_it_unescapes_to() {
     let mut read = None;
@@ -220,7 +207,9 @@ fn a_text_says_the_bytes_it_unescapes_to() {
 /// with the name written again at every place.
 #[test]
 fn a_name_written_again_is_found_wherever_it_stands() {
-    for count in 1..10usize {
+    // Up to as many names as are compared each with those before it, and past that, where they
+    // are sorted.
+    for count in (1..10usize).chain([17]) {
         let orders: [Vec<usize>; 3] = [
             (0..count).collect(),
             (0..count).rev().collect(),

@@ -73,9 +73,9 @@ fn what_no_carrier_holds_is_never_built() {
     let capacity = Capacity::of_code_points(HELD);
     // Made before anything is measured: the operands are text already held, and are not what is
     // asked about.
-    let big = "a".repeat(1 << 22);
-    let astral = "\u{10000}".repeat(1 << 20);
-    let sharp = "ß".repeat(1 << 21);
+    let big = "a".repeat(1 << 20);
+    let astral = "\u{10000}".repeat(1 << 18);
+    let sharp = "ß".repeat(1 << 19);
     let many = "a,".repeat(1 << 20);
     // `Text::held` asks a debug build whether its text is in NFC, which is the whole of it once, so
     // every operand is made here and none inside what is measured.

@@ -121,28 +121,32 @@ pub fn append(left: Text, right: Text, capacity: Capacity) -> Option<String> {
 /// The pieces joined with `separator` between each two (`String.join`; `String.concat` is this
 /// with no separator).
 ///
-/// The pieces are walked twice, the first time for how many bytes they are where they fit, and only
-/// as far as it takes to say: a clone of what walks them is handed over, so that walking a list of
-/// texts twice takes nothing of it.
+/// The pieces are walked twice, the first time for how many bytes they are: a clone of what walks
+/// them is handed over, so that walking a list of texts twice takes nothing of it.
 pub fn join<'a, I>(separator: Text, pieces: I, capacity: Capacity) -> Option<String>
 where
     I: IntoIterator<Item = Text<'a>>,
     I::IntoIter: Clone,
 {
     let pieces = pieces.into_iter();
-    let mut fitting: Option<usize> = Some(0);
-    for (at, piece) in pieces.clone().enumerate() {
-        let between = if at > 0 { separator.as_str().len() } else { 0 };
-        let bytes = fitting
-            .unwrap_or(0)
-            .saturating_add(between)
-            .saturating_add(piece.as_str().len());
-        fitting = Joined::fitting(capacity, bytes);
-        if fitting.is_none() {
-            break;
-        }
-    }
-    let mut joined = Joined::new(capacity, fitting);
+    let (count, bytes) = pieces
+        .clone()
+        .fold((0usize, 0usize), |(count, bytes), piece| {
+            (count + 1, bytes.saturating_add(piece.as_str().len()))
+        });
+    let between = count
+        .saturating_sub(1)
+        .saturating_mul(separator.as_str().len());
+    let fitting = Joined::fitting(capacity, bytes.saturating_add(between));
+    joined_with(separator, pieces, Joined::new(capacity, fitting))
+}
+
+/// The pieces joined onto `joined` with `separator` between each two.
+fn joined_with<'a>(
+    separator: Text,
+    pieces: impl Iterator<Item = Text<'a>>,
+    mut joined: Joined,
+) -> Option<String> {
     for (at, piece) in pieces.enumerate() {
         if at > 0 {
             joined.push(separator)?;
@@ -159,11 +163,19 @@ pub fn replace(target: Text, replacement: Text, text: Text, capacity: Capacity) 
     if target.as_str().is_empty() {
         return Some(String::from(text.as_str()));
     }
-    // The pieces are walked and not collected: what is held of them is no more than the text is.
-    join(
+    // The pieces are walked once and not collected: what is held of them is no more than the text
+    // is. Whether their bytes fit is worked out without walking them first: no more runs of the
+    // target are replaced than there are runs of its length in the text, so where that many
+    // replacements and the text fit, the answer does, and room for the text is taken to start with.
+    let (text, target) = (text.as_str(), target.as_str());
+    let most = text
+        .len()
+        .saturating_add((text.len() / target.len()).saturating_mul(replacement.as_str().len()));
+    let fitting = Joined::fitting(capacity, most).map(|_| text.len());
+    joined_with(
         replacement,
-        text.as_str().split(target.as_str()).map(Text),
-        capacity,
+        text.split(target).map(Text),
+        Joined::new(capacity, fitting),
     )
 }
 
@@ -175,7 +187,9 @@ pub fn reverse(text: Text, capacity: Capacity) -> Option<String> {
         .char_indices()
         .rev()
         .map(|(at, character)| Text(&text[at..at + character.len_utf8()]));
-    join(Text(""), backwards, capacity)
+    // As many bytes as the text, which is known without walking it.
+    let fitting = Joined::fitting(capacity, text.len());
+    joined_with(Text(""), backwards, Joined::new(capacity, fitting))
 }
 
 /// `copies` copies of the text joined (`String.repeat`): nothing for a count of nought or fewer,
