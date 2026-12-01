@@ -194,6 +194,38 @@ fn hex4(bytes: &[u8]) -> Option<u32> {
     Some(value)
 }
 
+/// Names in the order of what they say, and of where they were written where they say the same.
+///
+/// A heap sort: in place, in time that grows as `n log n` however the names stand, and a few lines
+/// that a WebAssembly module reading documents carries instead of the library's sort.
+fn sort_names(names: &mut [(Text, usize)]) {
+    let before = |a: &(Text, usize), b: &(Text, usize)| {
+        a.0.said_order(&b.0).then(a.1.cmp(&b.1)) == Ordering::Less
+    };
+    let sift = |names: &mut [(Text, usize)], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end {
+            return;
+        }
+        if child + 1 < end && before(&names[child], &names[child + 1]) {
+            child += 1;
+        }
+        if !before(&names[root], &names[child]) {
+            return;
+        }
+        names.swap(root, child);
+        root = child;
+    };
+    let length = names.len();
+    for root in (0..length / 2).rev() {
+        sift(names, root, length);
+    }
+    for end in (1..length).rev() {
+        names.swap(0, end);
+        sift(names, 0, end);
+    }
+}
+
 /// What the reader is ready to read next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Next {
@@ -215,8 +247,8 @@ enum Next {
 /// Where the bytes stop being a document, `on` has been handed the events before that point and
 /// the answer says where. What `on` built from them is not a document, and nothing here lets it be
 /// taken for one: the one way to learn a document is whole is this answering `Ok`.
-pub fn read<'a>(bytes: &'a [u8], on: impl FnMut(Event<'a>)) -> Result<(), Malformed> {
-    read_within(bytes, DEEPEST, on)
+pub fn read<'a>(bytes: &'a [u8], mut on: impl FnMut(Event<'a>)) -> Result<(), Malformed> {
+    read_within(bytes, DEEPEST, &mut on)
 }
 
 /// Reads `bytes` as [`read`] does, nested as deep as it was written.
@@ -224,14 +256,20 @@ pub fn read<'a>(bytes: &'a [u8], on: impl FnMut(Event<'a>)) -> Result<(), Malfor
 /// For a document its reader wrote itself, from a value it walked to that depth to write: whatever
 /// bounded the walk bounded the writing, and [`DEEPEST`] is a limit on what a stranger may hand in.
 /// Everything else a document is held to, it is held to here.
-pub fn read_at_any_depth<'a>(bytes: &'a [u8], on: impl FnMut(Event<'a>)) -> Result<(), Malformed> {
-    read_within(bytes, usize::MAX, on)
+pub fn read_at_any_depth<'a>(
+    bytes: &'a [u8],
+    mut on: impl FnMut(Event<'a>),
+) -> Result<(), Malformed> {
+    read_within(bytes, usize::MAX, &mut on)
 }
 
+/// The reading itself, written once for every reader: what it hands the events to is one argument
+/// and not a type it is built again for, since a runtime reads documents for several reasons and
+/// carries what it is built as once.
 fn read_within<'a>(
     bytes: &'a [u8],
     deepest: usize,
-    mut on: impl FnMut(Event<'a>),
+    on: &mut dyn FnMut(Event<'a>),
 ) -> Result<(), Malformed> {
     let mut parser = Parser::new(bytes, deepest);
     while let Some(event) = parser.step() {
@@ -326,7 +364,7 @@ impl<'a> Parser<'a> {
             // Sorted, so that two names that are one stand next to each other: an object is as long
             // as whoever wrote it wanted, and comparing each name with every other costs the square
             // of that. Where two are one, the later stands second.
-            written.sort_unstable_by(|(a, a_at), (b, b_at)| a.said_order(b).then(a_at.cmp(b_at)));
+            sort_names(written);
             let again = written
                 .windows(2)
                 .filter(|pair| pair[0].0.said_order(&pair[1].0) == Ordering::Equal)

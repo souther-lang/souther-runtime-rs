@@ -214,3 +214,47 @@ fn a_text_says_the_bytes_it_unescapes_to() {
     assert!(!text.says("aé\nx".as_bytes()));
     assert_eq!(text.written(), br"a\u00e9\n");
 }
+
+/// However the names of an object stand, a name written a second time is found, and the document
+/// is refused where it was written the second time: names in order, in reverse, and interleaved,
+/// with the name written again at every place.
+#[test]
+fn a_name_written_again_is_found_wherever_it_stands() {
+    for count in 1..10usize {
+        let orders: [Vec<usize>; 3] = [
+            (0..count).collect(),
+            (0..count).rev().collect(),
+            (0..count)
+                .step_by(2)
+                .chain((1..count).step_by(2).rev())
+                .collect(),
+        ];
+        for order in &orders {
+            for again in 0..count {
+                for place in 0..=count {
+                    let mut names: Vec<String> = order.iter().map(|i| format!("n{i}")).collect();
+                    names.insert(place, format!("n{again}"));
+                    let members: Vec<String> =
+                        names.iter().map(|name| format!("\"{name}\":0")).collect();
+                    let object = format!("{{{}}}", members.join(","));
+                    let first = names
+                        .iter()
+                        .position(|it| *it == format!("n{again}"))
+                        .unwrap();
+                    let second = names
+                        .iter()
+                        .skip(first + 1)
+                        .position(|it| *it == format!("n{again}"))
+                        .unwrap()
+                        + first
+                        + 1;
+                    let at: usize = 1 + members[..second]
+                        .iter()
+                        .map(|it| it.len() + 1)
+                        .sum::<usize>();
+                    assert_eq!(read(object.as_bytes()), Err(at), "{object}");
+                }
+            }
+        }
+    }
+}
