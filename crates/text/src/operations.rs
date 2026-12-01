@@ -121,28 +121,28 @@ pub fn append(left: Text, right: Text, capacity: Capacity) -> Option<String> {
 /// The pieces joined with `separator` between each two (`String.join`; `String.concat` is this
 /// with no separator).
 ///
-/// The pieces are walked twice, the first time for whether their bytes fit, and only as far as it
-/// takes to say: a clone of what walks them is handed over, so that walking a list of texts twice
-/// takes nothing of it.
+/// The pieces are walked twice, the first time for how many bytes they are where they fit, and only
+/// as far as it takes to say: a clone of what walks them is handed over, so that walking a list of
+/// texts twice takes nothing of it.
 pub fn join<'a, I>(separator: Text, pieces: I, capacity: Capacity) -> Option<String>
 where
     I: IntoIterator<Item = Text<'a>>,
     I::IntoIter: Clone,
 {
     let pieces = pieces.into_iter();
-    let mut bytes: usize = 0;
-    let mut fit = true;
+    let mut fitting: Option<usize> = Some(0);
     for (at, piece) in pieces.clone().enumerate() {
         let between = if at > 0 { separator.as_str().len() } else { 0 };
-        bytes = bytes
+        let bytes = fitting
+            .unwrap_or(0)
             .saturating_add(between)
             .saturating_add(piece.as_str().len());
-        if !Joined::fit(capacity, bytes) {
-            fit = false;
+        fitting = Joined::fitting(capacity, bytes);
+        if fitting.is_none() {
             break;
         }
     }
-    let mut joined = Joined::new(capacity, fit);
+    let mut joined = Joined::new(capacity, fitting);
     for (at, piece) in pieces.enumerate() {
         if at > 0 {
             joined.push(separator)?;
@@ -191,7 +191,7 @@ pub fn repeat(copies: i64, text: Text, capacity: Capacity) -> Option<String> {
     let bytes = usize::try_from(copies)
         .unwrap_or(usize::MAX)
         .saturating_mul(text.as_str().len());
-    let mut joined = Joined::new(capacity, Joined::fit(capacity, bytes));
+    let mut joined = Joined::new(capacity, Joined::fitting(capacity, bytes));
     for _ in 0..copies {
         joined.push(text)?;
     }
