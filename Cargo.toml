@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "crates/exact",
+    "crates/json-syntax",
+    "crates/text",
 ]
 
 [workspace.package]
@@ -17,6 +19,12 @@ repository = "https://github.com/souther-lang/souther-runtime-rs"
 unnecessary_wraps = "deny"
 
 [workspace.dependencies]
+# The rules for reading text that Raoh and Souther share, implemented once per language: what NFC,
+# case and White_Space mean, and the order and length of text in scalar values. An exact release,
+# so that moving it is a change of what text means that a commit says and never a side effect of
+# updating dependencies. Unlike the whole-number crates below, a neighbouring release may answer
+# differently, which is the whole of what it is depended on for.
+notation199x = "=0.2.0"
 # Without `std`: the WebAssembly runtime has none, and what these are asked for needs only `alloc`.
 num-bigint = { version = "0.5", default-features = false }
 num-integer = { version = "0.1", default-features = false }
