@@ -73,7 +73,7 @@ fn a_join_holds_what_is_handed_over_and_what_it_comes_to() {
                         + code_points(other)
                         + code_points(third)
                         + 2 * code_points("-"),
-                    |capacity| join(held("-"), pieces, capacity),
+                    |capacity| join(held("-"), &pieces, capacity),
                 );
             }
         }

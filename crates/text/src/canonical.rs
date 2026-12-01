@@ -59,25 +59,45 @@ pub(crate) struct Joined {
 }
 
 impl Joined {
-    /// Text to be joined of runs whose bytes fit in `capacity` together where `fitting` says how
-    /// much room to take for them to start with ([`Joined::fitting`]), and of runs that may not
-    /// where it says nothing.
-    pub(crate) fn new(capacity: Capacity, fitting: Option<usize>) -> Joined {
+    /// Text to be joined of runs whose bytes [`Fits`] says fit in `capacity`, or of runs that may
+    /// not where nothing says so.
+    pub(crate) fn new(capacity: Capacity, fits: Option<Fits>) -> Joined {
         Joined {
-            text: fitting.map_or_else(String::new, String::with_capacity),
+            text: fits.map_or_else(String::new, |fits| String::with_capacity(fits.room)),
             handed: 0,
-            counted: fitting.is_none(),
+            counted: fits.is_none(),
             capacity,
         }
     }
+}
 
-    /// `bytes`, where runs that many bytes long together fit in `capacity` whatever they are.
-    pub(crate) fn fitting(capacity: Capacity, bytes: usize) -> Option<usize> {
+/// That runs at most so many bytes long fit in a capacity, whatever they are, which only
+/// [`Fits::within`] says, having asked: a join that does not count its runs is one handed this, and
+/// a caller cannot say runs fit without it being so.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fits {
+    /// The room to take for the text to start with.
+    room: usize,
+}
+
+impl Fits {
+    /// Where runs `bytes` long together fit in `capacity`.
+    pub(crate) fn within(capacity: Capacity, bytes: usize) -> Option<Fits> {
         capacity
             .holds(i64::try_from(bytes).unwrap_or(i64::MAX))
-            .then_some(bytes)
+            .then_some(Fits { room: bytes })
     }
 
+    /// The same, taking room for no more than `room` to start with, where the runs come to less
+    /// than they may.
+    pub(crate) fn starting_at(self, room: usize) -> Fits {
+        Fits {
+            room: self.room.min(room),
+        }
+    }
+}
+
+impl Joined {
     /// `next` joined on, or nothing where what has been handed over would then be more than is
     /// held. Nothing is written for a run that does not fit.
     pub(crate) fn push(&mut self, next: Text) -> Option<()> {
@@ -181,7 +201,8 @@ mod tests {
                 })
                 .collect();
             let bytes = runs.iter().map(String::len).sum();
-            let mut joined = Joined::new(Capacity::of_code_points(LONGEST_TEXT), Some(bytes));
+            let capacity = Capacity::of_code_points(LONGEST_TEXT);
+            let mut joined = Joined::new(capacity, Fits::within(capacity, bytes));
             let mut whole = String::new();
             for run in &runs {
                 joined.push(Text::held(run)).unwrap();
@@ -197,7 +218,8 @@ mod tests {
     /// crate once did, answered `U+1611E U+16123`, which is not NFC.
     #[test]
     fn a_composite_that_begins_with_what_composes_backwards_is_joined_at_the_seam() {
-        let mut joined = Joined::new(Capacity::of_code_points(LONGEST_TEXT), Some(8));
+        let capacity = Capacity::of_code_points(LONGEST_TEXT);
+        let mut joined = Joined::new(capacity, Fits::within(capacity, 8));
         joined.push(Text::held("\u{1611e}")).unwrap();
         joined.push(Text::held("\u{16123}")).unwrap();
         assert_eq!(joined.finished(), "\u{16126}");

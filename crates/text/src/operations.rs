@@ -8,7 +8,7 @@
 //! matches over and over. UTF-8 never writes the bytes of one code point in the middle of
 //! another's, so where one text is found in another it stands at code points and nowhere else.
 
-use crate::canonical::Joined;
+use crate::canonical::{Fits, Joined};
 use crate::capacity::{Capacity, code_points as capacity_code_points};
 use crate::{Text, code_points};
 use alloc::string::String;
@@ -115,30 +115,29 @@ pub fn code_points_of(text: Text) -> Vec<i64> {
 /// `capacity`, and says so before the text is made: it is spent as the text is built (`Joined`),
 /// and none is built past it.
 pub fn append(left: Text, right: Text, capacity: Capacity) -> Option<String> {
-    join(Text(""), [left, right], capacity)
+    join(Text(""), &[left, right], capacity)
 }
 
 /// The pieces joined with `separator` between each two (`String.join`; `String.concat` is this
 /// with no separator).
 ///
-/// The pieces are walked twice, the first time for how many bytes they are: a clone of what walks
-/// them is handed over, so that walking a list of texts twice takes nothing of it.
-pub fn join<'a, I>(separator: Text, pieces: I, capacity: Capacity) -> Option<String>
-where
-    I: IntoIterator<Item = Text<'a>>,
-    I::IntoIter: Clone,
-{
-    let pieces = pieces.into_iter();
-    let (count, bytes) = pieces
-        .clone()
-        .fold((0usize, 0usize), |(count, bytes), piece| {
-            (count + 1, bytes.saturating_add(piece.as_str().len()))
-        });
-    let between = count
+/// The pieces are a slice and not whatever walks them, since they are walked twice: once for how
+/// many bytes they are, and once to join them. A slice is the same pieces each time it is walked,
+/// which nothing a walk can be cloned into is held to be.
+pub fn join(separator: Text, pieces: &[Text], capacity: Capacity) -> Option<String> {
+    let bytes = pieces.iter().fold(0usize, |bytes, piece| {
+        bytes.saturating_add(piece.as_str().len())
+    });
+    let between = pieces
+        .len()
         .saturating_sub(1)
         .saturating_mul(separator.as_str().len());
-    let fitting = Joined::fitting(capacity, bytes.saturating_add(between));
-    joined_with(separator, pieces, Joined::new(capacity, fitting))
+    let fits = Fits::within(capacity, bytes.saturating_add(between));
+    joined_with(
+        separator,
+        pieces.iter().copied(),
+        Joined::new(capacity, fits),
+    )
 }
 
 /// The pieces joined onto `joined` with `separator` between each two.
@@ -171,11 +170,11 @@ pub fn replace(target: Text, replacement: Text, text: Text, capacity: Capacity) 
     let most = text
         .len()
         .saturating_add((text.len() / target.len()).saturating_mul(replacement.as_str().len()));
-    let fitting = Joined::fitting(capacity, most).map(|_| text.len());
+    let fits = Fits::within(capacity, most).map(|fits| fits.starting_at(text.len()));
     joined_with(
         replacement,
         text.split(target).map(Text),
-        Joined::new(capacity, fitting),
+        Joined::new(capacity, fits),
     )
 }
 
@@ -188,8 +187,11 @@ pub fn reverse(text: Text, capacity: Capacity) -> Option<String> {
         .rev()
         .map(|(at, character)| Text(&text[at..at + character.len_utf8()]));
     // As many bytes as the text, which is known without walking it.
-    let fitting = Joined::fitting(capacity, text.len());
-    joined_with(Text(""), backwards, Joined::new(capacity, fitting))
+    joined_with(
+        Text(""),
+        backwards,
+        Joined::new(capacity, Fits::within(capacity, text.len())),
+    )
 }
 
 /// `copies` copies of the text joined (`String.repeat`): nothing for a count of nought or fewer,
@@ -205,7 +207,7 @@ pub fn repeat(copies: i64, text: Text, capacity: Capacity) -> Option<String> {
     let bytes = usize::try_from(copies)
         .unwrap_or(usize::MAX)
         .saturating_mul(text.as_str().len());
-    let mut joined = Joined::new(capacity, Joined::fitting(capacity, bytes));
+    let mut joined = Joined::new(capacity, Fits::within(capacity, bytes));
     for _ in 0..copies {
         joined.push(text)?;
     }
@@ -321,11 +323,11 @@ mod tests {
         let built = |it: Option<String>| it.expect("within what is held");
         assert_eq!(built(append(held("e"), held("\u{301}"), ROOMY)), "\u{e9}");
         assert_eq!(
-            built(join(held(""), [held("e"), held("\u{301}")], ROOMY)),
+            built(join(held(""), &[held("e"), held("\u{301}")], ROOMY)),
             "\u{e9}"
         );
         assert_eq!(
-            built(join(held("-"), [held("a"), held("b"), held("c")], ROOMY)),
+            built(join(held("-"), &[held("a"), held("b"), held("c")], ROOMY)),
             "a-b-c"
         );
         assert_eq!(

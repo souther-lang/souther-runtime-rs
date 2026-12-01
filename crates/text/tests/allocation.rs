@@ -104,11 +104,7 @@ fn what_no_carrier_holds_is_never_built() {
             BEFORE_ANY,
             Box::new(|| append(big, big, capacity)),
         ),
-        (
-            "join",
-            AT_MOST,
-            Box::new(|| join(comma, pieces.iter().copied(), capacity)),
-        ),
+        ("join", AT_MOST, Box::new(|| join(comma, &pieces, capacity))),
         (
             "replace",
             AT_MOST,

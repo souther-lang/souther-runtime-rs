@@ -218,7 +218,7 @@ fn hex4(bytes: &[u8]) -> Option<u32> {
 /// order and takes no room. More are sorted, so that two names that are one stand next to each
 /// other: an object is as long as whoever wrote it wanted, and comparing each name with every other
 /// costs the square of that. The sort is stable, so where two are one the later stands second.
-fn named_again(names: &mut [Held]) -> Option<usize> {
+fn named_again<'a>(names: &mut [Held<'a>], room: &mut Vec<Held<'a>>) -> Option<usize> {
     const FEW: usize = 16;
     if names.len() <= FEW {
         return (1..names.len()).find_map(|later| {
@@ -229,7 +229,7 @@ fn named_again(names: &mut [Held]) -> Option<usize> {
                 .then_some(at)
         });
     }
-    sort_names(names);
+    sort_names(names, room);
     names
         .windows(2)
         .filter(|pair| pair[0].name().0.says_what(pair[1].name().0))
@@ -239,29 +239,35 @@ fn named_again(names: &mut [Held]) -> Option<usize> {
 
 /// Names in the order of what they say, those that say the same in the order they were written.
 ///
-/// Merged in runs that double, from the names into room as long and back: in time that grows as
+/// Merged in runs that double, from the names into `room` and back: in time that grows as
 /// `n log n` however the names stand, and a few lines that a WebAssembly module reading documents
 /// carries instead of the library's sort. Stable, so of two names that say the same the one written
 /// first stays first.
-fn sort_names(names: &mut [Held]) {
+///
+/// `room` is the reading's, and is what every object it sorts is merged through: taken once for the
+/// longest, and not again for each, which a WebAssembly runtime that takes nothing back would keep
+/// for the length of the call.
+fn sort_names<'a>(names: &mut [Held<'a>], room: &mut Vec<Held<'a>>) {
     let length = names.len();
     if length < 2 {
         return;
     }
-    let mut room = names.to_vec();
+    room.clear();
+    room.extend_from_slice(names);
+    let room = room.as_mut_slice();
     let mut width = 1;
     let mut in_room = false;
     while width < length {
         if in_room {
-            merged(&room, names, width);
+            merged(room, names, width);
         } else {
-            merged(names, &mut room, width);
+            merged(names, room, width);
         }
         in_room = !in_room;
         width *= 2;
     }
     if in_room {
-        names.copy_from_slice(&room);
+        names.copy_from_slice(room);
     }
 }
 
@@ -356,6 +362,8 @@ struct Parser<'a> {
     innermost: Option<usize>,
     /// How many containers are open.
     depth: usize,
+    /// What an object's names are sorted through, kept for the length of the reading.
+    room: Vec<Held<'a>>,
     deepest: usize,
 }
 
@@ -461,6 +469,7 @@ impl<'a> Parser<'a> {
             held: Stack::new(),
             innermost: None,
             depth: 0,
+            room: Vec::new(),
             deepest,
         }
     }
@@ -514,7 +523,12 @@ impl<'a> Parser<'a> {
             self.innermost = outer;
         }
         self.depth -= 1;
-        if object && let Some(at) = named_again(&mut self.held.as_mut_slice()[container + 1..]) {
+        if object
+            && let Some(at) = named_again(
+                &mut self.held.as_mut_slice()[container + 1..],
+                &mut self.room,
+            )
+        {
             return Err(Malformed { at });
         }
         self.held.truncate(container);
