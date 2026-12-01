@@ -198,11 +198,12 @@ fn hex4(bytes: &[u8]) -> Option<u32> {
 ///
 /// A heap sort: in place, in time that grows as `n log n` however the names stand, and a few lines
 /// that a WebAssembly module reading documents carries instead of the library's sort.
-fn sort_names(names: &mut [(Text, usize)]) {
-    let before = |a: &(Text, usize), b: &(Text, usize)| {
-        a.0.said_order(&b.0).then(a.1.cmp(&b.1)) == Ordering::Less
+fn sort_names(names: &mut [Held]) {
+    let before = |a: &Held, b: &Held| {
+        let ((a, a_at), (b, b_at)) = (a.name(), b.name());
+        a.said_order(b).then(a_at.cmp(&b_at)) == Ordering::Less
     };
-    let sift = |names: &mut [(Text, usize)], mut root: usize, end: usize| loop {
+    let sift = |names: &mut [Held], mut root: usize, end: usize| loop {
         let mut child = 2 * root + 1;
         if child >= end {
             return;
@@ -285,23 +286,38 @@ struct Parser<'a> {
     bytes: &'a [u8],
     at: usize,
     next: Next,
-    /// The open containers, innermost last.
-    open: Vec<Open>,
+    /// The open containers, and the names each open object has written so far after it: an
+    /// object's names stand between it and the next container opened inside it, which is closed,
+    /// and what was held above it given back, before the object writes another.
+    held: Vec<Held<'a>>,
+    /// Where in `held` the innermost open container is, or nothing at the top.
+    innermost: Option<usize>,
+    /// How many containers are open.
+    depth: usize,
     deepest: usize,
-    /// The names the open objects have written so far and where each was written, an object's
-    /// after those of the objects it stands in.
-    names: Vec<(Text<'a>, usize)>,
 }
 
-/// A container that is open.
+/// What a reading holds while containers are open.
 #[derive(Debug, Clone, Copy)]
-enum Open {
-    Array,
-    /// An object, whose names start at this index of [`Parser::names`].
-    Object {
-        names: usize,
-    },
+enum Held<'a> {
+    /// A container that is open, and where the one it stands in is held.
+    Open { object: bool, outer: Option<usize> },
+    /// A name an open object wrote, and where it was written.
+    Name(Text<'a>, usize),
 }
+
+impl<'a> Held<'a> {
+    /// The name and where it was written; nothing for a container, which never stands among the
+    /// names of an object.
+    fn name(&self) -> (&Text<'a>, usize) {
+        match self {
+            Held::Name(text, at) => (text, *at),
+            Held::Open { .. } => (&NO_NAME, 0),
+        }
+    }
+}
+
+const NO_NAME: Text<'static> = Text { written: &[] };
 
 impl<'a> Parser<'a> {
     fn new(bytes: &'a [u8], deepest: usize) -> Self {
@@ -309,9 +325,10 @@ impl<'a> Parser<'a> {
             bytes,
             at: 0,
             next: Next::Value { closes: false },
-            open: Vec::new(),
+            held: Vec::new(),
+            innermost: None,
+            depth: 0,
             deepest,
-            names: Vec::new(),
         }
     }
 
@@ -336,16 +353,15 @@ impl<'a> Parser<'a> {
     }
 
     fn open(&mut self, object: bool) -> Result<(), Malformed> {
-        if self.open.len() == self.deepest {
+        if self.depth == self.deepest {
             return Err(Malformed { at: self.at });
         }
-        self.open.push(if object {
-            Open::Object {
-                names: self.names.len(),
-            }
-        } else {
-            Open::Array
+        self.held.push(Held::Open {
+            object,
+            outer: self.innermost,
         });
+        self.innermost = Some(self.held.len() - 1);
+        self.depth += 1;
         self.at += 1;
         self.next = if object {
             Next::Key { closes: true }
@@ -358,23 +374,29 @@ impl<'a> Parser<'a> {
     /// Closes the innermost container, which is an object where `object` says so: where that object
     /// named a member twice, the document is refused at the second time.
     fn close(&mut self, object: bool) -> Result<(), Malformed> {
-        if let Some(Open::Object { names }) = self.open.pop() {
-            debug_assert!(object);
-            let written = &mut self.names[names..];
+        let Some(container) = self.innermost else {
+            return Err(Malformed { at: self.at });
+        };
+        if let Held::Open { outer, .. } = self.held[container] {
+            self.innermost = outer;
+        }
+        self.depth -= 1;
+        if object {
+            let written = &mut self.held[container + 1..];
             // Sorted, so that two names that are one stand next to each other: an object is as long
             // as whoever wrote it wanted, and comparing each name with every other costs the square
             // of that. Where two are one, the later stands second.
             sort_names(written);
             let again = written
                 .windows(2)
-                .filter(|pair| pair[0].0.said_order(&pair[1].0) == Ordering::Equal)
-                .map(|pair| pair[1].1)
+                .filter(|pair| pair[0].name().0.said_order(pair[1].name().0) == Ordering::Equal)
+                .map(|pair| pair[1].name().1)
                 .min();
-            self.names.truncate(names);
             if let Some(at) = again {
                 return Err(Malformed { at });
             }
         }
+        self.held.truncate(container);
         self.at += 1;
         self.after_a_value();
         Ok(())
@@ -535,7 +557,7 @@ impl<'a> Parser<'a> {
                 Some(b'"') => {
                     let at = self.at;
                     self.string().and_then(|key| {
-                        self.names.push((key, at));
+                        self.held.push(Held::Name(key, at));
                         self.spaces();
                         if self.peek() != Some(b':') {
                             return Err(Malformed { at: self.at });
@@ -548,7 +570,7 @@ impl<'a> Parser<'a> {
                 _ => Err(Malformed { at: self.at }),
             },
             Next::After => {
-                let Some(&innermost) = self.open.last() else {
+                let Some(innermost) = self.innermost else {
                     return if self.at == self.bytes.len() {
                         self.next = Next::Done;
                         None
@@ -556,7 +578,7 @@ impl<'a> Parser<'a> {
                         Some(Err(self.malformed(self.at)))
                     };
                 };
-                let object = matches!(innermost, Open::Object { .. });
+                let object = matches!(self.held[innermost], Held::Open { object: true, .. });
                 match (self.peek(), object) {
                     (Some(b','), _) => {
                         self.at += 1;
