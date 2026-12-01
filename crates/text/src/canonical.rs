@@ -41,28 +41,49 @@ fn within(capacity: Capacity) -> usize {
 /// defines an operation as canonicalizing (spec §what-a-string-holds), so they are what must be
 /// held. What they come to in NFC is never longer, since runs in NFC only compose where they meet,
 /// so holding the one holds the other.
+///
+/// A code point is a byte at least, so runs whose bytes all fit are held whatever they are, and are
+/// not counted: counting is a walk over every run, which joining a run onto a long text one at a
+/// time would take again for the whole text at each run. Whoever joins says at the start whether
+/// the bytes it will hand over fit, and the runs are counted only where they may not.
 pub(crate) struct Joined {
     text: String,
-    /// What has been handed over, in code points.
+    /// What has been handed over, in code points; in bytes, which is no fewer, where `counted` is
+    /// not.
     handed: i64,
+    /// Whether the runs are counted, which they are where their bytes may be more than is held.
+    counted: bool,
     capacity: Capacity,
 }
 
 impl Joined {
-    pub(crate) fn new(capacity: Capacity) -> Joined {
+    /// Text to be joined of runs whose bytes fit in `capacity` together, where `fit` says so.
+    pub(crate) fn new(capacity: Capacity, fit: bool) -> Joined {
         Joined {
             text: String::new(),
             handed: 0,
+            counted: !fit,
             capacity,
         }
+    }
+
+    /// Whether runs this many bytes long together fit in `capacity`, whatever they are.
+    pub(crate) fn fit(capacity: Capacity, bytes: usize) -> bool {
+        capacity.holds(i64::try_from(bytes).unwrap_or(i64::MAX))
     }
 
     /// `next` joined on, or nothing where what has been handed over would then be more than is
     /// held. Nothing is written for a run that does not fit.
     pub(crate) fn push(&mut self, next: Text) -> Option<()> {
         let next = next.as_str();
-        let handed = self.handed.saturating_add(code_points(next));
+        let long = if self.counted {
+            code_points(next)
+        } else {
+            next.len() as i64
+        };
+        let handed = self.handed.saturating_add(long);
         if !self.capacity.holds(handed) {
+            debug_assert!(self.counted, "runs said to fit in bytes fit");
             return None;
         }
         self.handed = handed;
@@ -153,7 +174,7 @@ mod tests {
                     nfc(&written)
                 })
                 .collect();
-            let mut joined = Joined::new(Capacity::of_code_points(LONGEST_TEXT));
+            let mut joined = Joined::new(Capacity::of_code_points(LONGEST_TEXT), true);
             let mut whole = String::new();
             for run in &runs {
                 joined.push(Text::held(run)).unwrap();
@@ -169,7 +190,7 @@ mod tests {
     /// crate once did, answered `U+1611E U+16123`, which is not NFC.
     #[test]
     fn a_composite_that_begins_with_what_composes_backwards_is_joined_at_the_seam() {
-        let mut joined = Joined::new(Capacity::of_code_points(LONGEST_TEXT));
+        let mut joined = Joined::new(Capacity::of_code_points(LONGEST_TEXT), true);
         joined.push(Text::held("\u{1611e}")).unwrap();
         joined.push(Text::held("\u{16123}")).unwrap();
         assert_eq!(joined.finished(), "\u{16126}");

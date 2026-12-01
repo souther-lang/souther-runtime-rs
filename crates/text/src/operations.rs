@@ -120,13 +120,30 @@ pub fn append(left: Text, right: Text, capacity: Capacity) -> Option<String> {
 
 /// The pieces joined with `separator` between each two (`String.join`; `String.concat` is this
 /// with no separator).
-pub fn join<'a>(
-    separator: Text,
-    pieces: impl IntoIterator<Item = Text<'a>>,
-    capacity: Capacity,
-) -> Option<String> {
-    let mut joined = Joined::new(capacity);
-    for (at, piece) in pieces.into_iter().enumerate() {
+///
+/// The pieces are walked twice, the first time for whether their bytes fit, and only as far as it
+/// takes to say: a clone of what walks them is handed over, so that walking a list of texts twice
+/// takes nothing of it.
+pub fn join<'a, I>(separator: Text, pieces: I, capacity: Capacity) -> Option<String>
+where
+    I: IntoIterator<Item = Text<'a>>,
+    I::IntoIter: Clone,
+{
+    let pieces = pieces.into_iter();
+    let mut bytes: usize = 0;
+    let mut fit = true;
+    for (at, piece) in pieces.clone().enumerate() {
+        let between = if at > 0 { separator.as_str().len() } else { 0 };
+        bytes = bytes
+            .saturating_add(between)
+            .saturating_add(piece.as_str().len());
+        if !Joined::fit(capacity, bytes) {
+            fit = false;
+            break;
+        }
+    }
+    let mut joined = Joined::new(capacity, fit);
+    for (at, piece) in pieces.enumerate() {
         if at > 0 {
             joined.push(separator)?;
         }
@@ -171,7 +188,10 @@ pub fn repeat(copies: i64, text: Text, capacity: Capacity) -> Option<String> {
     if !capacity.holds(capacity_code_points(text.as_str()).saturating_mul(copies)) {
         return None;
     }
-    let mut joined = Joined::new(capacity);
+    let bytes = usize::try_from(copies)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(text.as_str().len());
+    let mut joined = Joined::new(capacity, Joined::fit(capacity, bytes));
     for _ in 0..copies {
         joined.push(text)?;
     }

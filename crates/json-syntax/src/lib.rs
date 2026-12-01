@@ -82,12 +82,20 @@ pub struct Malformed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Text<'a> {
     written: &'a [u8],
+    /// Whether an escape was written, which the reader saw as it read the text.
+    escaped: bool,
 }
 
 impl<'a> Text<'a> {
     /// The bytes between the quotes, escapes and all.
     pub fn written(&self) -> &'a [u8] {
         self.written
+    }
+
+    /// Whether an escape was written, so that what the text says is not what it wrote: where none
+    /// was, [`Text::written`] is the UTF-8 the text says.
+    pub fn escaped(&self) -> bool {
+        self.escaped
     }
 
     /// The UTF-8 the text says, an escape read as the character it stands for.
@@ -115,7 +123,7 @@ impl<'a> Text<'a> {
     /// The order of what two texts say, escapes read. Where neither wrote an escape, what each says
     /// is what it wrote.
     fn said_order(&self, other: &Text) -> Ordering {
-        if self.written.contains(&b'\\') || other.written.contains(&b'\\') {
+        if self.escaped || other.escaped {
             self.bytes().cmp(other.bytes())
         } else {
             self.written.cmp(other.written)
@@ -317,7 +325,10 @@ impl<'a> Held<'a> {
     }
 }
 
-const NO_NAME: Text<'static> = Text { written: &[] };
+const NO_NAME: Text<'static> = Text {
+    written: &[],
+    escaped: false,
+};
 
 impl<'a> Parser<'a> {
     fn new(bytes: &'a [u8], deepest: usize) -> Self {
@@ -481,13 +492,17 @@ impl<'a> Parser<'a> {
     fn string(&mut self) -> Result<Text<'a>, Malformed> {
         self.at += 1;
         let start = self.at;
+        let mut escaped = false;
         loop {
             let Some(byte) = self.peek() else {
                 return Err(Malformed { at: self.at });
             };
             match byte {
                 b'"' => break,
-                b'\\' => self.escape()?,
+                b'\\' => {
+                    escaped = true;
+                    self.escape()?;
+                }
                 0x00..=0x1f => return Err(Malformed { at: self.at }),
                 _ => self.at += 1,
             }
@@ -501,7 +516,7 @@ impl<'a> Parser<'a> {
             });
         }
         self.at += 1;
-        Ok(Text { written })
+        Ok(Text { written, escaped })
     }
 
     fn escape(&mut self) -> Result<(), Malformed> {
