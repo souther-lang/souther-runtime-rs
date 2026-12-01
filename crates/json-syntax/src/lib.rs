@@ -390,67 +390,74 @@ impl<'a> Held<'a> {
 /// What a reading holds, kept beside the reading itself while it is little, as a document's is
 /// while it is shallow and its objects are small: taking room for it from the allocator cost a
 /// short document as long again as reading it.
+///
+/// Where it is held is a case of its own, and how many it holds is counted only where they are.
+/// It once said both with a count beside a vector, and read which one held from whether the vector
+/// was empty: a stack that had outgrown its own room and was emptied read as holding again what
+/// its own room had held before. Once it has outgrown that room it stays where it went.
 #[derive(Debug, Clone)]
-struct Stack<'a> {
-    near: [Held<'a>; NEAR],
-    /// How many of `near` are held, where nothing has gone to `far`.
-    length: usize,
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the room beside the reading is the point: boxed, it is room from the allocator again"
+)]
+enum Stack<'a> {
+    /// As many as `length` of `near`, while they fit there.
+    Near {
+        near: [Held<'a>; NEAR],
+        length: usize,
+    },
     /// Everything held, once there was more than `near` holds.
-    far: Vec<Held<'a>>,
+    Far(Vec<Held<'a>>),
 }
 
 const NEAR: usize = 32;
 
 impl<'a> Stack<'a> {
     fn new() -> Self {
-        Stack {
+        Stack::Near {
             near: [Held::Name(NO_NAME, 0); NEAR],
             length: 0,
-            far: Vec::new(),
         }
     }
 
     fn push(&mut self, held: Held<'a>) {
-        if !self.far.is_empty() {
-            self.far.push(held);
-        } else if self.length < NEAR {
-            self.near[self.length] = held;
-            self.length += 1;
-        } else {
-            self.far.extend_from_slice(&self.near);
-            self.far.push(held);
+        match self {
+            Stack::Near { near, length } if *length < NEAR => {
+                near[*length] = held;
+                *length += 1;
+            }
+            Stack::Near { near, .. } => {
+                let mut far = Vec::with_capacity(2 * NEAR);
+                far.extend_from_slice(near);
+                far.push(held);
+                *self = Stack::Far(far);
+            }
+            Stack::Far(far) => far.push(held),
         }
     }
 
     fn len(&self) -> usize {
-        if self.far.is_empty() {
-            self.length
-        } else {
-            self.far.len()
-        }
+        self.as_slice().len()
     }
 
-    fn truncate(&mut self, length: usize) {
-        if self.far.is_empty() {
-            self.length = self.length.min(length);
-        } else {
-            self.far.truncate(length);
+    fn truncate(&mut self, to: usize) {
+        match self {
+            Stack::Near { length, .. } => *length = (*length).min(to),
+            Stack::Far(far) => far.truncate(to),
         }
     }
 
     fn as_slice(&self) -> &[Held<'a>] {
-        if self.far.is_empty() {
-            &self.near[..self.length]
-        } else {
-            &self.far
+        match self {
+            Stack::Near { near, length } => &near[..*length],
+            Stack::Far(far) => far,
         }
     }
 
     fn as_mut_slice(&mut self) -> &mut [Held<'a>] {
-        if self.far.is_empty() {
-            &mut self.near[..self.length]
-        } else {
-            &mut self.far
+        match self {
+            Stack::Near { near, length } => &mut near[..*length],
+            Stack::Far(far) => far,
         }
     }
 }
@@ -740,6 +747,40 @@ impl<'a> Parser<'a> {
         match answer {
             Ok(event) => Some(Ok(event)),
             Err(malformed) => Some(Err(self.malformed(malformed.at))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(at: usize) -> Held<'static> {
+        Held::Name(NO_NAME, at)
+    }
+
+    fn places(stack: &Stack) -> Vec<usize> {
+        stack.as_slice().iter().map(|held| held.name().1).collect()
+    }
+
+    /// Emptied after it outgrew its own room, a stack holds nothing, and holds after that only what
+    /// is pushed again: it does not read what its own room held before as held again.
+    #[test]
+    fn a_stack_holds_what_was_pushed_and_not_given_back_wherever_it_is_held() {
+        for pushed in [NEAR, NEAR + 1] {
+            let mut stack = Stack::new();
+            for at in 0..pushed {
+                stack.push(named(at));
+            }
+            assert_eq!(stack.len(), pushed);
+
+            stack.truncate(2);
+            assert_eq!(places(&stack), [0, 1], "after {pushed}");
+            stack.truncate(0);
+            assert_eq!(stack.len(), 0, "after {pushed}");
+
+            stack.push(named(100));
+            assert_eq!(places(&stack), [100], "after {pushed}");
         }
     }
 }
