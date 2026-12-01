@@ -202,36 +202,55 @@ fn hex4(bytes: &[u8]) -> Option<u32> {
     Some(value)
 }
 
-/// Names in the order of what they say, and of where they were written where they say the same.
+/// Names in the order of what they say, those that say the same in the order they were written.
 ///
-/// A heap sort: in place, in time that grows as `n log n` however the names stand, and a few lines
-/// that a WebAssembly module reading documents carries instead of the library's sort.
+/// Merged in runs that double, from the names into room as long and back: in time that grows as
+/// `n log n` however the names stand, and a few lines that a WebAssembly module reading documents
+/// carries instead of the library's sort. Stable, so of two names that say the same the one written
+/// first stays first.
 fn sort_names(names: &mut [Held]) {
-    let before = |a: &Held, b: &Held| {
-        let ((a, a_at), (b, b_at)) = (a.name(), b.name());
-        a.said_order(b).then(a_at.cmp(&b_at)) == Ordering::Less
-    };
-    let sift = |names: &mut [Held], mut root: usize, end: usize| loop {
-        let mut child = 2 * root + 1;
-        if child >= end {
-            return;
-        }
-        if child + 1 < end && before(&names[child], &names[child + 1]) {
-            child += 1;
-        }
-        if !before(&names[root], &names[child]) {
-            return;
-        }
-        names.swap(root, child);
-        root = child;
-    };
     let length = names.len();
-    for root in (0..length / 2).rev() {
-        sift(names, root, length);
+    if length < 2 {
+        return;
     }
-    for end in (1..length).rev() {
-        names.swap(0, end);
-        sift(names, 0, end);
+    let mut room = names.to_vec();
+    let mut width = 1;
+    let mut in_room = false;
+    while width < length {
+        if in_room {
+            merged(&room, names, width);
+        } else {
+            merged(names, &mut room, width);
+        }
+        in_room = !in_room;
+        width *= 2;
+    }
+    if in_room {
+        names.copy_from_slice(&room);
+    }
+}
+
+/// Each two neighbouring runs of `from` that are `width` long, sorted, merged into one in `to`.
+fn merged<'a>(from: &[Held<'a>], to: &mut [Held<'a>], width: usize) {
+    let length = from.len();
+    let mut start = 0;
+    while start < length {
+        let middle = length.min(start + width);
+        let end = length.min(start + 2 * width);
+        let (mut left, mut right) = (start, middle);
+        for slot in &mut to[start..end] {
+            let take_left = right == end
+                || (left < middle
+                    && from[right].name().0.said_order(from[left].name().0) != Ordering::Less);
+            if take_left {
+                *slot = from[left];
+                left += 1;
+            } else {
+                *slot = from[right];
+                right += 1;
+            }
+        }
+        start = end;
     }
 }
 
