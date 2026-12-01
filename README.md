@@ -25,6 +25,19 @@ Something moves here when it is the same computation written a second time, not 
   itself (`Amount`): what each operation on one answers, the widest whole number one holds, and
   the text it is written as (spec §primitives, §stdlib-decimal). Moved from the native runtime
   when the WebAssembly runtime's own copy turned out to hold no widest whole number.
+- `souther-text`: what a `String` is and what the language says of it. The one way text from
+  outside becomes a string (refused where it is not UTF-8, put in NFC, held to the longest text a
+  string holds), the order and length of text in scalar values, and what each of the `String`
+  module's operations answers, measured before it is built (spec §string-code-points,
+  §string-canonical, §what-a-string-holds). What Unicode says of text is notation-199x's. Moved
+  from the native runtime when both runtimes were found answering the `String` module each its
+  own way, with the WebAssembly runtime's copy spread over the kernels that keep the answers.
+- `souther-json-syntax`: which bytes are one JSON document, and the events it is written as. A
+  number is kept as it was written, a member named twice refuses the document, and a document is
+  nested at most `DEEPEST` deep. Also how a number reads as an `Int` and how a step of a JSON
+  Pointer is written. Moved from the native runtime when the two runtimes' readers, each written
+  on its own, were found still answering differently: a control character written bare inside a
+  string, a member named twice, and `9223372036854775809.0` read as an `Int`.
 
 ## Depending on it
 
